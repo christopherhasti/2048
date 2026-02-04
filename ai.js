@@ -165,14 +165,11 @@ class AI {
             return this.evaluate(board);
         }
 
-        // TT Check
-        // Keys: BigInt preserves value type in Map
-        /* 
+        // [IMPROVEMENT 1] Transposition Table Read
         let tt = this.transpositionTable.get(board);
         if (tt && tt.depth >= depth && tt.type === type) {
             return tt.score;
         }
-        */
 
         let initialBoard = board;
         let score = 0;
@@ -213,13 +210,9 @@ class AI {
                     // 4 (rank 2) - 10%
                     let b4 = board | (2n << shift);
 
-                    // Optimization: For low depths, just check '2'. 
-                    // 4 is rare.
+                    // [IMPROVEMENT 3] Accurate Chance Calculation
                     let s2 = this.expectimax(b2, depth - 1, 0);
-                    let s4 = s2; // Approximation
-
-                    // Strict Expectimax:
-                    // s4 = this.expectimax(b4, depth - 1, 0);
+                    let s4 = this.expectimax(b4, depth - 1, 0); 
 
                     totalScore += 0.9 * s2 + 0.1 * s4;
                 }
@@ -232,8 +225,8 @@ class AI {
             }
         }
 
-        // Store TT
-        // this.transpositionTable.set(initialBoard, { depth: depth, score: score, type: type });
+        // [IMPROVEMENT 1] Transposition Table Write
+        this.transpositionTable.set(initialBoard, { depth: depth, score: score, type: type });
 
         return score;
     }
@@ -359,19 +352,15 @@ class AI {
         // R3: 12, 13, 14, 15 (Index 12 is 12, Index 15 is 15 - MAX)
         // R2: 11, 10,  9,  8 (Index 8 is 11, Index 11 is 8)
 
+        // [IMPROVEMENT 2] Fixed Snake Map
+        // Previous Row 1 (7,6,5,4) broke the chain from Row 2.
+        // New Row 1 (4,5,6,7) correctly connects Right-side of R2 to Right-side of R1.
         const snakeMapRight = [
-            0, 1, 2, 3,  // R0 (Top)
-            7, 6, 5, 4,  // R1
-            11, 10, 9, 8,  // R2
+            0, 1, 2, 3,      // R0 (Top)
+            4, 5, 6, 7,      // R1 (Fixed: Low->High L-R)
+            11, 10, 9, 8,    // R2 (High->Low L-R)
             12, 13, 14, 15   // R3 (Bottom)
         ];
-        // Check:
-        // Index 15 (3,3): Map=15. Max.
-        // Index 14 (2,3): Map=14.
-        // ...
-        // Index 12 (0,3): Map=12.
-        // Index 8 (0,2): Map=11. 
-        // 12 connects to 11 (Vertical 0,3 to 0,2). Yes.
 
         // Heuristic Score Sum
         for (let i = 0; i < 16; i++) {
@@ -388,14 +377,6 @@ class AI {
                 score += (Math.pow(2, rank) * Math.pow(4, snakeMapRight[i]));
             }
         }
-
-        // Penalty for clutter? Or simple empty bonus.
-        // Bit counting
-        // let empty = 0;
-        // ...
-
-        // Smoothness / Monotonicity?
-        // Implicitly handled by Snake gradient.
 
         return score;
     }
