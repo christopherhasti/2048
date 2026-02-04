@@ -1,12 +1,13 @@
 /*
- * Optimized 2048 AI using Bitboards, Lookup Tables, and Expectimax
+ * Optimized 2048 AI: "Unbeatable" Version
+ * Features: Bitboards, Expectimax, Transposition Table, and Multidimensional Heuristics
  */
 
 class AI {
     constructor(grid) {
         this.grid = grid;
         this.initTables();
-        // Simple Transposition Table: Map of BigInt -> {depth, score}
+        this.initHeuristics(); // NEW: Generate all 8 symmetry maps
         this.transpositionTable = new Map();
     }
 
@@ -14,18 +15,12 @@ class AI {
 
     initTables() {
         // 65536 possible rows (4 tiles * 4 bits = 16 bits)
-        this.rowTable = new Float64Array(65536);  // Heuristic score for a row
-
-        // Move Tables: Map a row (16 bits) to a new row (16 bits) 
-        // after a Left or Right move.
+        this.rowTable = new Float64Array(65536);
         this.rowLeft = new Uint16Array(65536);
         this.rowRight = new Uint16Array(65536);
-
-        // Score Table: The score gained (merges) by moving a row
         this.scoreTable = new Float64Array(65536);
 
         for (let row = 0; row < 65536; row++) {
-            // Unpack row to [t0, t1, t2, t3]
             let line = [
                 (row >> 0) & 0xF,
                 (row >> 4) & 0xF,
@@ -33,14 +28,11 @@ class AI {
                 (row >> 12) & 0xF
             ];
 
-            // 1. Calculate Heuristic Score for this single row
-            // Used for evaluation leaf nodes or partial scoring
+            // 1. Simple heuristic for row (leaf nodes)
             let score = 0;
             for (let i = 0; i < 4; i++) {
                 let rank = line[i];
-                if (rank >= 2) {
-                    score += Math.pow(rank - 1, 2);
-                }
+                if (rank >= 2) score += Math.pow(rank - 1, 2);
             }
             this.rowTable[row] = score;
 
@@ -52,35 +44,79 @@ class AI {
             // 3. Precompute Moves (Right)
             let resRight = this.makeMove(line.slice().reverse());
             this.rowRight[row] = this.packLine(resRight.line.reverse());
-            // Score is same for left/right merge usually, but let's trust calc
         }
+    }
+
+    // NEW: Generate 8 variations of the Snake Map (4 corners * 2 directions)
+    initHeuristics() {
+        this.heuristicMaps = [];
+
+        // Base Map: Zig-Zag ending at Bottom-Right
+        // 0  1  2  3
+        // 7  6  5  4
+        // 8  9 10 11
+        // 15 14 13 12
+        const baseMap = [
+            0, 1, 2, 3,
+            7, 6, 5, 4,
+            8, 9, 10, 11,
+            15, 14, 13, 12
+        ];
+
+        // Helper to transform the map
+        const transform = (map, operation) => {
+            let newMap = new Array(16);
+            for (let r = 0; r < 4; r++) {
+                for (let c = 0; c < 4; c++) {
+                    let oldIdx = r * 4 + c;
+                    let newIdx;
+                    
+                    if (operation === 'mirrorX') newIdx = r * 4 + (3 - c);      // Flip Horizontal
+                    else if (operation === 'mirrorY') newIdx = (3 - r) * 4 + c; // Flip Vertical
+                    else if (operation === 'transpose') newIdx = c * 4 + r;     // Swap Row/Col
+                    
+                    newMap[newIdx] = map[oldIdx];
+                }
+            }
+            return newMap;
+        };
+
+        // Generate all 8 symmetries
+        let maps = [];
+        let m0 = baseMap;
+        let m1 = transform(m0, 'mirrorX');
+        let m2 = transform(m0, 'mirrorY');
+        let m3 = transform(m2, 'mirrorX'); // XY
+
+        // Add the 4 base rotations
+        maps.push(m0, m1, m2, m3);
+
+        // Add the 4 transposed rotations (Vertical snakes)
+        maps.push(transform(m0, 'transpose'));
+        maps.push(transform(m1, 'transpose'));
+        maps.push(transform(m2, 'transpose'));
+        maps.push(transform(m3, 'transpose'));
+
+        this.heuristicMaps = maps;
     }
 
     makeMove(line) {
         let size = 4;
         let score = 0;
-
-        // 1. Shift non-zeros to left
         let newLine = [];
-        for (let i = 0; i < size; i++) {
-            if (line[i] !== 0) newLine.push(line[i]);
-        }
+        for (let i = 0; i < size; i++) if (line[i] !== 0) newLine.push(line[i]);
 
-        // 2. Merge
         for (let i = 0; i < newLine.length - 1; i++) {
             if (newLine[i] === newLine[i + 1] && newLine[i] !== 0) {
-                newLine[i]++; // Upgrade tile rank
+                newLine[i]++;
                 newLine[i + 1] = 0;
-                score += Math.pow(2, newLine[i]); // Actual 2048 score
+                score += Math.pow(2, newLine[i]);
                 i++;
             }
         }
 
-        // 3. Shift again and pad
         let finalLine = [];
-        for (let i = 0; i < newLine.length; i++) {
-            if (newLine[i] !== 0) finalLine.push(newLine[i]);
-        }
+        for (let i = 0; i < newLine.length; i++) if (newLine[i] !== 0) finalLine.push(newLine[i]);
         while (finalLine.length < 4) finalLine.push(0);
 
         return { line: finalLine, score: score };
@@ -94,34 +130,21 @@ class AI {
 
     getBestMove() {
         this.start = Date.now();
-
-        // Dynamic Time Limit:
-        // Fewer empty cells = more danger = think longer (400ms)
-        // Lots of space = safe = play fast (75ms)
         let emptyCount = this.countEmpty(this.grid);
+        
+        // Smart Timing: Fast when safe, Slow when in danger
         this.minSearchTime = emptyCount <= 4 ? 400 : 75;
 
-        // Convert Grid to Bitboard
         let board = this.gridToBitboard(this.grid);
 
-        // Clear TT if growing too large
-        if (this.transpositionTable.size > 50000) {
-            this.transpositionTable.clear();
-        }
+        if (this.transpositionTable.size > 50000) this.transpositionTable.clear();
 
         let bestMove = -1;
 
-        // Iterative Deepening
-        // We can go deeper since we handle time dynamically
         for (let depth = 1; depth <= 12; depth++) {
             let move = this.searchRoot(board, depth);
-            if (move !== -1) {
-                bestMove = move;
-            }
-
-            if (Date.now() - this.start > this.minSearchTime) {
-                break;
-            }
+            if (move !== -1) bestMove = move;
+            if (Date.now() - this.start > this.minSearchTime) break;
         }
 
         return bestMove;
@@ -129,13 +152,8 @@ class AI {
 
     countEmpty(grid) {
         let count = 0;
-        // The grid object passed to AI is the one from game.js
         if (grid && grid.cells) {
-            for (let x = 0; x < 4; x++) {
-                for (let y = 0; y < 4; y++) {
-                    if (!grid.cells[x][y]) count++;
-                }
-            }
+            for (let x = 0; x < 4; x++) for (let y = 0; y < 4; y++) if (!grid.cells[x][y]) count++;
         }
         return count;
     }
@@ -147,7 +165,6 @@ class AI {
         for (let dir = 0; dir < 4; dir++) {
             let newBoard = this.executeMove(board, dir);
             if (newBoard !== board) {
-                // We moved. Now check Chance node.
                 let score = this.expectimax(newBoard, depth - 1, 1);
                 if (score > bestScore) {
                     bestScore = score;
@@ -158,23 +175,16 @@ class AI {
         return bestMove;
     }
 
-    // Type: 0=Max, 1=Chance
     expectimax(board, depth, type) {
-        // Cutoff
-        if (depth === 0) {
-            return this.evaluate(board);
-        }
+        if (depth === 0) return this.evaluate(board);
 
-        // [IMPROVEMENT 1] Transposition Table Read
         let tt = this.transpositionTable.get(board);
-        if (tt && tt.depth >= depth && tt.type === type) {
-            return tt.score;
-        }
+        if (tt && tt.depth >= depth && tt.type === type) return tt.score;
 
         let initialBoard = board;
         let score = 0;
 
-        if (type === 0) { // Max (Player)
+        if (type === 0) { // Max Node
             let bestScore = -Infinity;
             let moved = false;
 
@@ -186,17 +196,11 @@ class AI {
                     if (val > bestScore) bestScore = val;
                 }
             }
+            score = moved ? bestScore : -1000000;
 
-            if (!moved) bestScore = -1000000; // Game Over
-            score = bestScore;
-
-        } else { // Chance (Random Tile)
-            // Iterate empty cells
+        } else { // Chance Node
             let emptyCount = 0;
             let totalScore = 0;
-
-            // Check all 16 pos
-            let possibleMoves = 0;
 
             for (let i = 0; i < 16; i++) {
                 let shift = BigInt(i * 4);
@@ -204,30 +208,19 @@ class AI {
 
                 if (tile === 0n) {
                     emptyCount++;
-
-                    // 2 (rank 1) - 90%
                     let b2 = board | (1n << shift);
-                    // 4 (rank 2) - 10%
                     let b4 = board | (2n << shift);
-
-                    // [IMPROVEMENT 3] Accurate Chance Calculation
+                    
+                    // Fixed: Weighted average of 2 (90%) and 4 (10%)
                     let s2 = this.expectimax(b2, depth - 1, 0);
-                    let s4 = this.expectimax(b4, depth - 1, 0); 
-
+                    let s4 = this.expectimax(b4, depth - 1, 0);
                     totalScore += 0.9 * s2 + 0.1 * s4;
                 }
             }
-
-            if (emptyCount === 0) {
-                score = -1000000; // Should be handled by max, but safety.
-            } else {
-                score = totalScore / emptyCount;
-            }
+            score = emptyCount === 0 ? -1000000 : totalScore / emptyCount;
         }
 
-        // [IMPROVEMENT 1] Transposition Table Write
         this.transpositionTable.set(initialBoard, { depth: depth, score: score, type: type });
-
         return score;
     }
 
@@ -235,18 +228,13 @@ class AI {
 
     gridToBitboard(grid) {
         let board = 0n;
-        // Grid is x=col, y=row.
-        // We pack: Row 0 (lowest), Row 1...
-        // Index = y*4 + x
         for (let x = 0; x < 4; x++) {
             for (let y = 0; y < 4; y++) {
                 let tile = grid.cells[x][y];
                 if (tile) {
                     let val = tile.value;
                     let rank = 0n;
-                    // Fast Log2 for 2048 values
                     if (val >= 2) rank = BigInt(Math.log2(val));
-
                     let shift = BigInt((y * 4 + x) * 4);
                     board |= (rank << shift);
                 }
@@ -256,16 +244,10 @@ class AI {
     }
 
     executeMove(board, dir) {
-        // 0:Up, 1:Right, 2:Down, 3:Left
-
         let result = board;
-
         if (dir === 0) { // Up
             let t = this.transpose(board);
-            t = this.moveLeft(t); // Up is Left on Transpose?
-            // Row 0 is Top.
-            // Transpose: Col 0 becomes Row 0. 
-            // Moving Col 0 Up == Moving Row 0 Left. Correct.
+            t = this.moveLeft(t);
             result = this.transpose(t);
         } else if (dir === 2) { // Down
             let t = this.transpose(board);
@@ -276,22 +258,13 @@ class AI {
         } else { // Right
             result = this.moveRight(board);
         }
-
         return result;
     }
 
     transpose(board) {
-        // 0 1 2 3
-        // 4 5 6 7
-        // ...
-        // to
-        // 0 4 8 12
-        // ...
         let res = 0n;
         for (let i = 0; i < 4; i++) {
             for (let j = 0; j < 4; j++) {
-                // src: i*4 + j (Row i, Col j)
-                // dst: j*4 + i (Row j, Col i)
                 let val = (board >> BigInt((i * 4 + j) * 4)) & 0xFn;
                 res |= (val << BigInt((j * 4 + i) * 4));
             }
@@ -301,7 +274,7 @@ class AI {
 
     moveLeft(board) {
         let newBoard = 0n;
-        for (let i = 0; i < 4; i++) { // 4 rows
+        for (let i = 0; i < 4; i++) {
             let shift = BigInt(i * 16);
             let row = Number((board >> shift) & 0xFFFFn);
             let nextRow = BigInt(this.rowLeft[row]);
@@ -321,63 +294,32 @@ class AI {
         return newBoard;
     }
 
-    // --- Heuristics ---
+    // --- Updated Heuristics ---
 
     evaluate(board) {
-        let score = 0;
+        // [IMPROVEMENT 2] Multidimensional Heuristic
+        // Calculate the score for all 8 symmetries and pick the best one.
+        // This allows the AI to play in ANY corner, not just bottom-right.
+        
+        let maxScore = 0;
 
-        // Weights for Snake Pattern (Bottom-Right Max)
-        // R0:  0  1  2  3
-        // R1:  7  6  5  4
-        // R2:  8  9 10 11
-        // R3: 15 14 13 12
-        // Max at 3,3 (Index 15).
+        for (let mapIdx = 0; mapIdx < 8; mapIdx++) {
+            let currentMap = this.heuristicMaps[mapIdx];
+            let currentScore = 0;
 
-        // Powers 4^k logic
-        // Indices: 0..15.
-        // Map index to 'Snake Position' k.
+            for (let i = 0; i < 16; i++) {
+                let rank = Number((board >> BigInt(i * 4)) & 0xFn);
+                if (rank > 0) {
+                    // Weight: Value * 4^Position
+                    currentScore += (Math.pow(2, rank) * Math.pow(4, currentMap[i]));
+                }
+            }
 
-        const snakeMap = [
-            0, 1, 2, 3, // Row 0
-            7, 6, 5, 4, // Row 1
-            8, 9, 10, 11, // Row 2
-            15, 14, 13, 12  // Row 3
-        ];
-        // 3,3 (index 15) -> k=12. 
-        // 0,3 (index 12) -> k=15.
-        // This makes 0,3 the MAX (Bottom-Left).
-        // User wants Bottom-Right.
-
-        // Correct for Bottom-Right:
-        // R3: 12, 13, 14, 15 (Index 12 is 12, Index 15 is 15 - MAX)
-        // R2: 11, 10,  9,  8 (Index 8 is 11, Index 11 is 8)
-
-        // [IMPROVEMENT 2] Fixed Snake Map
-        // Previous Row 1 (7,6,5,4) broke the chain from Row 2.
-        // New Row 1 (4,5,6,7) correctly connects Right-side of R2 to Right-side of R1.
-        const snakeMapRight = [
-            0, 1, 2, 3,      // R0 (Top)
-            4, 5, 6, 7,      // R1 (Fixed: Low->High L-R)
-            11, 10, 9, 8,    // R2 (High->Low L-R)
-            12, 13, 14, 15   // R3 (Bottom)
-        ];
-
-        // Heuristic Score Sum
-        for (let i = 0; i < 16; i++) {
-            let rank = Number((board >> BigInt(i * 4)) & 0xFn);
-            if (rank > 0) {
-                // Determine 2048 value
-                // let val = Math.pow(2, rank);
-                // Weight: val * 4^k
-                // Math.pow(4, snakeMapRight[i]) is HUGE.
-                // 4^15 = 1 Billion.
-                // Works for JS Numbers (Double is 53 bit ~ 9e15). 
-                // 1e9 * 2048 ~ 2e12. Safe.
-
-                score += (Math.pow(2, rank) * Math.pow(4, snakeMapRight[i]));
+            if (currentScore > maxScore) {
+                maxScore = currentScore;
             }
         }
 
-        return score;
+        return maxScore;
     }
 }
