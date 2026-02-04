@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <title>2048 AI Benchmark</title>
+</head>
+
+<body>
+    <h1>2048 AI Benchmark</h1>
+    <div id="results">Running benchmark... check console.</div>
+
+    <!-- Load Game Classes -->
+    <script src="game.js"></script>
+    <script src="ai.js"></script>
+
+    <script>
+        async function runBenchmark() {
+            const resultsDiv = document.getElementById('results');
+
+            window.onerror = function (msg, url, line) {
+                resultsDiv.innerHTML += `<br><span style="color:red">Error: ${msg} (Line ${line})</span>`;
+            };
+
+            // Mock Input/Actuator
+            const MockInput = class { on() { } };
+            const MockActuator = class { actuate() { } continueGame() { } };
+            const MockScore = class { get() { return 0 } set() { } };
+
+            const GAMES_TO_PLAY = 5;
+            let totalScore = 0;
+            let wins = 0;
+            let totalMoves = 0;
+            let totalTime = 0;
+            let maxTile = 0;
+
+            resultsDiv.innerHTML = `Starting ${GAMES_TO_PLAY} games...<br>`;
+
+            for (let i = 0; i < GAMES_TO_PLAY; i++) {
+                resultsDiv.innerHTML += `Starting Game ${i + 1}... `;
+
+                // Allow UI to paint
+                await new Promise(r => setTimeout(r, 10));
+
+                let game = new GameManager(4, MockInput, MockActuator, MockScore);
+                let ai = new AI(game.grid);
+
+                // Reduce AI time for benchmark to speed it up
+                ai.minSearchTime = 20;
+
+                let moves = 0;
+                let startT = performance.now();
+
+                while (!game.isGameTerminated()) {
+                    ai.grid = game.grid;
+                    let bestMove = ai.getBestMove();
+
+                    if (bestMove !== -1 && bestMove !== undefined) {
+                        game.move(bestMove);
+                        moves++;
+                    } else {
+                        break;
+                    }
+
+                    // Yield every 50 moves to prevent freeze
+                    if (moves % 50 === 0) await new Promise(r => setTimeout(r, 0));
+                }
+
+                let endT = performance.now();
+
+                // Stats
+                totalScore += game.score;
+                totalMoves += moves;
+                totalTime += (endT - startT);
+                if (game.won) wins++;
+
+                // Find max tile
+                let m = 0;
+                game.grid.eachCell((x, y, t) => {
+                    if (t && t.value > m) m = t.value;
+                });
+                if (m > maxTile) maxTile = m;
+
+                resultsDiv.innerHTML += `<strong>Done!</strong> Score: ${game.score}, Max: ${m}, Moves: ${moves}, Time: ${(endT - startT).toFixed(0)}ms<br>`;
+            }
+
+            resultsDiv.innerHTML += `<hr>
+            <strong>Summary:</strong><br>
+            Wins (2048+): ${wins}/${GAMES_TO_PLAY}<br>
+            Avg Score: ${totalScore / GAMES_TO_PLAY}<br>
+            Avg Moves: ${totalMoves / GAMES_TO_PLAY}<br>
+            Avg Time per Move: ${(totalTime / totalMoves).toFixed(2)}ms<br>
+            Best Tile: ${maxTile}`;
+        }
+
+        window.onload = runBenchmark;
+    </script>
+</body>
+
+</html>
